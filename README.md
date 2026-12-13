@@ -57,6 +57,13 @@ therefore assigned only when three things agree:
 | `sclc_exp` | Mark–Helfrich SCLC with exponential traps | Tc, Nt, μ |
 | `ohmic_metallic` | pinholes / filaments | α |
 
+Two more mechanisms are opt-in (`--mechanisms` / `--models`), so the default screen is unchanged:
+
+| key | mechanism | parameters |
+|---|---|---|
+| `mp_tat` | multiphonon trap-assisted tunnelling (Henry–Lang, Vandelli 2011) | Φ, E_T, S, ħω |
+| `single_level` | resonant tunnelling through one molecular level (Landauer / Breit–Wigner), exact at every T through the digamma function; transition voltage eV_t = 2\|ε0\|/√3 | ε0, γ, Γ, β |
+
 On blind synthetic tests with 5 % noise, every mechanism is recovered, along with its parameters.
 This includes the review's Table 8 case: Poole–Frenkel data that Schottky fits equally well at one
 temperature, which BARISTA rejects through ε_r ≈ 1 and the global fit. A coherent-tunnelling plus
@@ -98,6 +105,64 @@ parallel over all cores:
 These combine into a certainty grade: LOW, MODERATE, HIGH or VERY HIGH. Figures 8–11 and the Excel sheets
 *Selection probability*, *Parameter confidence*, *Profile likelihood*, *Window stability*, *Vuong tests* and
 *Bootstrap samples* report every number behind the grade.
+
+## Bayesian evidence, fit checks and the next measurement
+
+`barista bayes` runs nested sampling for each mechanism on any file `analyze` reads, with the prefactor and the
+noise level integrated out analytically, and then answers three questions:
+
+* **Which mechanism?** ln Z, Bayes factors against the best model, posterior model probabilities and the
+  Jeffreys scale (`evidence.csv`), with full posteriors (`posteriors.csv`, `samples/`). Parameters whose
+  posterior piles up at a prior edge are flagged.
+* **Does the winner actually fit?** A posterior predictive check (Gelman, Meng & Stern 1996) compares the data
+  with replicates drawn from the posterior: χ² and the lag-1 autocorrelation of the residuals along each curve,
+  with 68 %/95 % band coverage (`posterior_checks.csv`, `figures/ppc_*.pdf`). A model can beat its rivals by a
+  large Bayes factor and still miss the curvature; the verdict says ADEQUATE, SYSTEMATIC MISFIT or SCATTER
+  MISMATCH.
+* **What should I measure next?** The Box–Hill (1967) criterion ranks candidate bias, temperature and thickness
+  points by how strongly the competing models' predictive distributions disagree there, weighted by their
+  probabilities, and drops points whose predicted current is outside `--i-min`…`--i-max`
+  (`next_measurements.csv`, best point on each new axis in `summary.txt`). When one model already wins
+  decisively, the models are weighted equally, giving the measurement that would confirm the result independently.
+
+```bash
+barista bayes iv_T_series.csv --n-opt 2.236 --models poole_frenkel,schottky,tat,poole_frenkel+tat -o bayes_out
+barista bayes molecular/ --models single_level,coherent,nn_hopping --set 'single_level.eps0=0.3:1.5'
+barista bayes gate_stack.csv --models mp_tat,tat --set 'mp_tat.S=2:8,mp_tat.hw=0.03:0.07'
+```
+
+`--group device` gives each device (or any other column) its own prefactor, `--free beta` samples a parameter
+that is fixed by default, and `a+b` adds two channels in parallel. In Python the same steps are
+`barista.bayes.run.run_comparison`, `barista.bayes.checks.check_all` and `barista.bayes.design.suggest`.
+
+## Trap phonons from a machine-learned force field
+
+In multiphonon trap-assisted tunnelling, the Huang–Rhys factor S and the phonon energy ħω trade off against each
+other along a valley in I(V, T), so an independent estimate is the most useful prior. `barista.mlff` computes both
+from the trap's two relaxed structures (empty and filled) with the one-dimensional configuration-coordinate model
+(Alkauskas, Yan & Van de Walle, PRB 90, 075202 (2014)): ΔQ from the mass-weighted displacement, ħω from the
+curvature of E(Q) at both minima, E_rel = ½ω²ΔQ² and S = E_rel/ħω. The energies come from any ASE calculator,
+including the universal ML potentials MACE-MP, CHGNet, SevenNet and ORB, or from your own DFT scan.
+
+```bash
+pip install -e ".[mlff-mace]"                 # ASE + MACE; or ".[mlff]" plus chgnet / sevenn / orb-models
+barista trap-phonons vo_neutral.cif vo_charged.cif --calc mace-mp
+#  ΔQ = … amu^½ Å, ħω = … meV, E_rel = … eV, S = …
+#  prior ranges for `barista bayes`:  --set 'mp_tat.S=…,mp_tat.hw=…'
+```
+
+```python
+from barista.mlff import trap_phonons, get_calculator
+from barista.bayes.run import run_comparison
+tp = trap_phonons(atoms_empty, atoms_filled, calc=get_calculator("mace-mp"))
+run_comparison(data, ["mp_tat", "tat"], overrides=tp.priors(rel=0.5))
+```
+
+Two cautions. The universal potentials are trained on neutral DFT data and do not know the defect's charge state,
+so for a trap that changes charge, take both geometries (and so ΔQ) from charged-defect DFT and use the potential
+for ħω only. They also tend to under-estimate phonon energies: for the Γ optical phonon of silicon, MACE-MP-0
+(medium) gives 383 cm⁻¹ against the measured 520 cm⁻¹, so widen the ħω prior (`--rel`) accordingly or fine-tune
+the potential on a few DFT frames of your material.
 
 ## Reading a published paper
 
@@ -158,6 +223,8 @@ A Beamer deck covering every feature, built from BARISTA's own figures: [`docs/p
 git clone https://github.com/Gokaran-Shukla/barista.git
 cd barista
 pip install -e ".[all]"        # core + GUI + extra file formats + paper reader
+pip install -e ".[bayes]"      # nested sampling for `barista bayes`
+pip install -e ".[mlff-mace]"  # ML force field for `barista trap-phonons` (pulls in PyTorch)
 ```
 
 Reading bitmap figures also needs the Tesseract OCR binary (`apt install tesseract-ocr`, `brew install tesseract`
@@ -173,6 +240,8 @@ barista analyze iv.xlsx --style nature --font serif --formats pdf,png,svg,eps,ti
 barista analyze run1.csv run2.csv --trap-density 1e18 --eps-r 7 --fix trap_density_cm3
 barista paper article.pdf -o paper_out               # read a published paper and fingerprint it
 barista spin cri3_series/ --system graphite/CrI3/graphite
+barista bayes iv.csv --models poole_frenkel,schottky -o bayes_out   # evidence, fit check, next measurement
+barista trap-phonons empty.cif filled.cif --calc mace-mp           # S and ħω priors for mp_tat
 barista mechanisms                          # list mechanisms and their parameters
 barista synth poole_frenkel --preset -o pf.csv   # synthetic test data with a hidden answer
 ```

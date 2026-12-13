@@ -27,7 +27,7 @@ import numpy as np
 from . import diagnostics
 from .device import DeviceInfo, MATERIAL_PRIORS
 from .fitting import FitData, fit, cross_validate, Parallel, WithSeriesR, FitResult, _prof_name
-from .models import REGISTRY, short_name
+from .models import ALL, REGISTRY, short_name
 from .parallel import Pool, task_fit, task_cv, task_combo, task_series, cost_of
 from .models.base import LN10
 
@@ -351,7 +351,8 @@ def _analyze(ds, dev, mechanisms, quick, progress, combos, series, P) -> Result:
     tm["diagnostics"] = time.time() - t0
     cov = diag["coverage"]
     data = FitData.from_frame(ds.df)
-    keys = list(mechanisms or REGISTRY.keys())
+    # default screen: the core mechanisms only; opt-in ones (models.EXTRA) must be named
+    keys = list(mechanisms or [m.key for m in ALL])
 
     # hints from the fingerprints
     hints = {}

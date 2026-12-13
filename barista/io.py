@@ -597,6 +597,15 @@ def _table_to_long(df: pd.DataFrame, meta: dict, src: str, dev: DeviceInfo, note
                     f[key] = val
         f["_meta"] = [m] * len(f)
         f["src"] = src + tag
+        # keep text label columns (device, session, sample, …) so they can group curves later,
+        # e.g. `barista bayes --group device`; numeric extras are handled by the roles above
+        for c in labcols + other:
+            name = str(c).strip()
+            if c in (vc, ic) or not name or name in f.columns or name.startswith("_"):
+                continue
+            col = df[c]
+            if not pd.api.types.is_numeric_dtype(col) and pd.to_numeric(col, errors="coerce").isna().mean() > 0.5:
+                f[name] = col.astype(str)
         return f
 
     if not vcols:

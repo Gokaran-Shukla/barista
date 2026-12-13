@@ -35,6 +35,21 @@ temperature ranges are given separate prefactors (`group` column, marginalised a
 | `c8_defect_bayes.py` | hopping preferred over tunnelling by ln B > 400; NN Ea = 173 meV (published 190 meV) |
 | `alkanethiol_figures.py` | `fig_alkanethiol_bayes.*` |
 
+### The same data from the command line, with the single-level model
+
+```bash
+barista bayes data/alkanethiol_wang_lee_reed.csv --models coherent,single_level --group group --no-design
+```
+
+The opt-in `single_level` model (one Lorentzian level, Landauer) recovers the length decay
+β = 7.95 [7.87, 8.04] nm⁻¹, the published 0.79 ± 0.01 Å⁻¹, and has a higher evidence than
+`coherent` (ln B = 73.6 at nlive = 200). Do not read that as a molecular-orbital result: its level offset
+ε0 = 0.47 eV and a broadening Γ pinned at the 0.3 eV prior edge are not physical for alkanethiols, whose
+frontier orbitals lie well over 1 eV from the Fermi level, and the posterior predictive check flags both models
+as SYSTEMATIC MISFIT (residual correlation along the curves, p < 0.001). With data only up to 1 V, below
+any transition voltage, the single level acts as a flexible off-resonant curve. This is the case the check is
+there for: a large Bayes factor between two models that both miss the shape.
+
 ## HfO2/SiO2 gate stacks: Poole–Frenkel or multiphonon TAT?
 
 Southwick et al., IEEE TDMR 10, 201 (2010) read the 320–400 K gate current of
