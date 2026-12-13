@@ -32,6 +32,10 @@ with W = c_hi − c_lo and P the regularised lower incomplete gamma function. A 
 without a prefactor parameter uses S = Σ r_i², k = n/2 and drops the ½ ln n and ln W
 terms.
 
+With G measurement groups (sessions or devices, ``BayesData.group``), each group has its
+own prefactor c_g; then S = Σ_i (r_i − r̄_{g(i)})², k = (n − G)/2, and the ½ ln n and ln W
+terms become ½ Σ_g ln n_g and G ln W.
+
 Because the nuisance integrals are exact, ``ln Z`` from nested sampling over θ is the
 full marginal likelihood (Bayesian evidence) of the mechanism.
 """
@@ -60,10 +64,25 @@ class BayesData:
     d: np.ndarray
     area: np.ndarray
     lnI: np.ndarray
+    group: Optional[np.ndarray] = None   # integer label per point; each group gets its own prefactor
+
+    def __post_init__(self):
+        if self.group is None:
+            self.group = np.zeros(len(self.V), dtype=int)
+        self.group = np.asarray(self.group)
+        _, self.group = np.unique(self.group, return_inverse=True)   # relabel 0..G-1
+
+    @property
+    def n_groups(self) -> int:
+        return int(self.group.max()) + 1 if len(self.group) else 0
 
     @classmethod
     def from_frame(cls, df, area_m2: float = 1e-12):
-        """Accept BARISTA's long format: 'V (V)', 'I (A)', 'T (K)', 'd (nm)' (or V, I, T, d)."""
+        """Accept BARISTA's long format: 'V (V)', 'I (A)', 'T (K)', 'd (nm)' (or V, I, T, d).
+
+        An optional 'group' column assigns points to measurement sessions or devices; each
+        group then has its own (independently marginalised) prefactor.
+        """
         cols = {c.split(" ")[0]: c for c in df.columns}
         V = df[cols["V"]].to_numpy(float)
         I = df[cols["I"]].to_numpy(float)
@@ -73,15 +92,17 @@ class BayesData:
             A = df[cols["area"]].to_numpy(float)
         else:
             A = np.full_like(V, float(area_m2))
+        G = df[cols["group"]].to_numpy() if "group" in cols else np.zeros(len(V), int)
         keep = (V > 0) & (I > 0)
-        return cls(V[keep], T[keep], d[keep], A[keep], np.log(I[keep]))
+        return cls(V[keep], T[keep], d[keep], A[keep], np.log(I[keep]), G[keep])
 
     @property
     def n(self) -> int:
         return len(self.V)
 
     def subset(self, mask):
-        return BayesData(self.V[mask], self.T[mask], self.d[mask], self.area[mask], self.lnI[mask])
+        return BayesData(self.V[mask], self.T[mask], self.d[mask], self.area[mask], self.lnI[mask],
+                         self.group[mask])
 
 
 # ---------------------------------------------------------------------------
@@ -207,13 +228,16 @@ class BayesModel:
             return -1e300
         n = r.size
         if self.prefactor is not None:
-            rbar = r.mean()
+            g = data.group
+            G = data.n_groups
+            ng = np.bincount(g, minlength=G)
+            rbar = np.bincount(g, weights=r, minlength=G) / ng
             c_lo, c_hi = LN10 * self.prefactor.lo, LN10 * self.prefactor.hi
-            if not (c_lo < rbar < c_hi):
+            if np.any(rbar <= c_lo) or np.any(rbar >= c_hi):
                 return -1e300
-            S = float(np.sum((r - rbar) ** 2))
-            k = 0.5 * (n - 1)
-            const = -0.5 * np.log(n) - np.log(c_hi - c_lo)
+            S = float(np.sum((r - rbar[g]) ** 2))
+            k = 0.5 * (n - G)
+            const = -0.5 * float(np.sum(np.log(ng))) - G * np.log(c_hi - c_lo)
         else:
             S = float(np.sum(r * r))
             k = 0.5 * n
@@ -240,7 +264,9 @@ class BayesModel:
         r = self.residuals(theta, data)
         n = r.size
         if self.prefactor is not None:
-            rbar = r.mean(); S = np.sum((r - rbar) ** 2); dof = n - 1
+            g = data.group; G = data.n_groups; ng = np.bincount(g, minlength=G)
+            rbar = np.bincount(g, weights=r, minlength=G) / ng
+            S = np.sum((r - rbar[g]) ** 2); dof = n - G
         else:
             rbar = 0.0; S = np.sum(r * r); dof = n
         # σ | θ : p(σ) ∝ σ^{-dof-1} exp(-S/2σ²) on [σ_lo, σ_hi]  (inverse-gamma in σ²)
@@ -249,18 +275,26 @@ class BayesModel:
             s = np.sqrt(s2)
             if self.sigma_lo <= s <= self.sigma_hi:
                 break
-        c = rng.normal(rbar, s / np.sqrt(n)) if self.prefactor is not None else 0.0
-        return c / LN10, s
+        if self.prefactor is None:
+            return 0.0, s
+        c = rng.normal(rbar, s / np.sqrt(ng))
+        return (c / LN10 if len(c) > 1 else float(c[0]) / LN10), s
 
     def best_prefactor(self, theta, data: BayesData) -> float:
+        """Best log10 prefactor; an array (one per group) when the data have several groups."""
         if self.prefactor is None:
             return 0.0
-        return float(self.residuals(theta, data).mean() / LN10)
+        r = self.residuals(theta, data)
+        g = data.group
+        c = np.bincount(g, weights=r) / np.bincount(g) / LN10
+        return float(c[0]) if len(c) == 1 else c
 
     def predict_lnI(self, theta, data: BayesData, log10_pref: Optional[float] = None):
         if log10_pref is None:
             log10_pref = self.best_prefactor(theta, data)
-        return self.lnJ(theta, data) + np.log(data.area) + LN10 * log10_pref
+        pref = np.asarray(log10_pref)
+        pref = pref[data.group] if pref.ndim else pref
+        return self.lnJ(theta, data) + np.log(data.area) + LN10 * pref
 
     def __repr__(self):
         return f"<BayesModel {self.key}: {', '.join(self.names)}>"

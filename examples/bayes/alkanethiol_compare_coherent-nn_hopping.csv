@@ -1,0 +1,2 @@
+mechanism,key,k,lnZ,dlnZ_err,lnB_vs_best,P_model,P_lo,P_hi,max_lnL,verdict
+Coherent tunnelling (direct/FN) ∥ Nearest-neighbour / ionic hopping,coherent+nn_hopping,5,-50.58106129211073,0.18200684496182248,0.0,1.0,1.0,1.0,-41.800846301618265,best
