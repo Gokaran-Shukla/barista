@@ -1,0 +1,6 @@
+mechanism,key,k,lnZ,dlnZ_err,lnB_vs_best,P_model,P_lo,P_hi,max_lnL,verdict
+Coherent tunnelling (direct/FN),coherent,2,720.9262912630398,0.23423479468215144,0.0,1.0,1.0,1.0,735.2433090334803,best
+Glazman–Matveev chains,glazman_matveev,3,-684.7117318633668,0.25421706293249174,-1405.6380231264066,0.0,0.0,0.0,-667.3000048416275,very strong
+Poole–Frenkel emission,poole_frenkel,2,-1169.4417485004249,0.5771844965024013,-1890.3680397634648,0.0,0.0,0.0,-1161.7715313531787,very strong
+Schottky emission,schottky,2,-inf,0.0,-inf,0.0,0.0,0.0,-1e+300,excluded: prefactor outside its prior range
+Nearest-neighbour / ionic hopping,nn_hopping,2,-inf,0.0,-inf,0.0,0.0,0.0,-1e+300,excluded: prefactor outside its prior range
