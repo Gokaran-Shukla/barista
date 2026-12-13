@@ -1,4 +1,4 @@
-"""Command-line interface:  barista analyze | synth | mechanisms | gui"""
+"""Command-line interface:  barista analyze | bayes | trap-phonons | spin | paper | synth | mechanisms | gui"""
 from __future__ import annotations
 
 import argparse
@@ -211,16 +211,96 @@ def cmd_synth(a):
 
 
 def cmd_mechanisms(a):
+    from .models import ALL, EXTRA
+    for title, group in (("Default screen", ALL), ("Opt-in (name them with --mechanisms / --models)", EXTRA)):
+        print(f"== {title} ==\n")
+        for m in group:
+            print(f"{m.key:16s} {m.name}\n{'':16s} section {m.section}; fit parameters: "
+                  + ", ".join(f"{p.name} [{p.unit}]" for p in m.params) + "\n")
+
+
+def _kv(text, pair=False):
+    """'a=1,b.c=2' -> {'a': 1.0, 'b.c': 2.0};  with pair: 'phi=0.5:2' -> {'phi': (0.5, 2.0)}"""
+    out = {}
+    for item in (text or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        k, v = item.split("=", 1)
+        if pair:
+            lo, hi = v.split(":")
+            out[k.strip()] = (float(lo), float(hi))
+        else:
+            out[k.strip()] = float(v)
+    return out
+
+
+def cmd_bayes(a):
+    from . import io
+    from .parallel import available_cpus
+    from .bayes.run import data_from_dataset, run_comparison, export
+    from .bayes.checks import check_all
+    from .bayes.design import suggest, best_per_axis
     from .models import ALL
-    for m in ALL:
-        print(f"{m.key:16s} {m.name}\n{'':16s} section {m.section}; fit parameters: "
-              + ", ".join(f"{p.name} [{p.unit}]" for p in m.params) + "\n")
+
+    dev = _make_device(a)
+    ds = io.load(a.inputs, dev)
+    data = data_from_dataset(ds, group=a.group, vmin=a.vmin, vmax=a.vmax, tmin=a.tmin, tmax=a.tmax)
+    specs = [s.strip() for s in a.models.split(",")] if a.models else [m.key for m in ALL]
+    workers = a.workers or available_cpus()
+    out = a.output or "barista_bayes"
+    print(f"{data.n} points ({data.n_groups} prefactor group(s)); {len(specs)} model(s) on {workers} worker(s)")
+    run = run_comparison(data, specs, dev, prior=a.prior, overrides=_kv(a.set, pair=True), fixed=_kv(a.fixp),
+                         free=[s.strip() for s in (a.free or "").split(",") if s.strip()],
+                         nlive=a.nlive, dlogz=a.dlogz, maxcall=a.maxcall, seed=a.seed, workers=workers,
+                         progress=print)
+    checks = None if a.no_checks else check_all(run, n_draws=a.ppc_draws)
+    design = None
+    if not a.no_design and len(run.table) >= 2:
+        try:
+            design = suggest(run, i_min=a.i_min, i_max=a.i_max)
+            if len(design) and not np.nanmax(design.D) > 1e-3:
+                print("The evidence already separates the top models; the design below assumes equal odds "
+                      "and shows where an independent confirmation would be most decisive.")
+                design = suggest(run, specs=list(run.table.key.head(2)), i_min=a.i_min, i_max=a.i_max,
+                                 weights="equal")
+        except Exception as exc:
+            print(f"design skipped: {exc}")
+    paths = export(run, out, checks=checks, design=design, figures=not a.no_figures)
+    print()
+    print(open(paths["summary"]).read())
+    if design is not None and len(design):
+        print("Best new point on each axis:")
+        for _, r in best_per_axis(design).iterrows():
+            print(f"  {r.new_axis:>24s}: V = {r.V:.3g} V, T = {r['T']:.4g} K, d = {r.d_nm:.3g} nm (D = {r.D:.3g})")
+    print(f"\nresults written to {out}/")
 
 
 def cmd_gui(a):
     import subprocess
     app = os.path.join(os.path.dirname(__file__), "gui_app.py")
     sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", app]))
+
+
+def cmd_trap_phonons(a):
+    from ase.io import read
+    from .mlff import get_calculator, trap_phonons, relax
+    atoms_a, atoms_b = read(a.empty), read(a.filled)
+    if len(atoms_a) != len(atoms_b):
+        raise SystemExit("the two structures must have the same atoms in the same order")
+    calc = get_calculator(a.calc, device=a.device)
+    if a.relax:
+        atoms_a, ea = relax(atoms_a, calc, fmax=a.fmax)
+        atoms_b, eb = relax(atoms_b, calc, fmax=a.fmax)
+        print(f"relaxed with {a.calc}: E_a = {ea:.4f} eV, E_b = {eb:.4f} eV")
+    tp = trap_phonons(atoms_a, atoms_b, calc=calc)
+    print(tp.summary())
+    print(f"ħω at the two geometries: {1e3 * tp.hw_a:.1f} and {1e3 * tp.hw_b:.1f} meV")
+    pr = tp.priors(rel=a.rel)
+    print("prior ranges for `barista bayes`:  --set '" + ",".join(f"{k}={lo:.3g}:{hi:.3g}" for k, (lo, hi) in pr.items()) + "'")
+    if a.calc != "emt":
+        print("note: universal ML potentials are trained on neutral DFT data; for a trap that changes charge, "
+              "take both geometries (and so ΔQ) from charged-defect DFT and use the potential for ħω.")
 
 
 def main(argv=None):
@@ -286,6 +366,42 @@ def main(argv=None):
     pp.add_argument("--trap-density", type=float, dest="trap_density_cm3")
     pp.add_argument("--barrier", type=float, dest="barrier_eV")
     pp.set_defaults(func=cmd_paper)
+    pb = sub.add_parser("bayes", help="Bayesian evidence for each mechanism (nested sampling), posterior "
+                                      "predictive checks and the next most informative measurement")
+    pb.add_argument("inputs", nargs="+", help="files, folders or archives (any format `analyze` reads)")
+    pb.add_argument("-o", "--output", help="output folder (default: barista_bayes)")
+    pb.add_argument("--models", help="comma-separated keys; 'a+b' for two channels in parallel "
+                                     "(default: the 13 default-screen mechanisms)")
+    pb.add_argument("--prior", default="sanity", choices=["sanity", "bounds"],
+                    help="sanity: physically reasonable ranges (review Table 18); bounds: the wide fit bounds")
+    pb.add_argument("--set", help="prior ranges, e.g. 'phit=0.3:1.2,mp_tat.S=1:20'")
+    pb.add_argument("--fixp", help="fix parameters, e.g. 'mstar=0.42'")
+    pb.add_argument("--free", help="sample parameters that are fixed by default, e.g. 'mstar,beta'")
+    pb.add_argument("--group", help="data column whose values get separate prefactors (curve, src, d, T, …)")
+    pb.add_argument("--vmin", type=float); pb.add_argument("--vmax", type=float)
+    pb.add_argument("--tmin", type=float); pb.add_argument("--tmax", type=float)
+    pb.add_argument("--nlive", type=int, default=400)
+    pb.add_argument("--dlogz", type=float, default=0.1)
+    pb.add_argument("--maxcall", type=int, default=None, help="likelihood-call cap per model")
+    pb.add_argument("--seed", type=int, default=0)
+    pb.add_argument("--ppc-draws", type=int, default=300, help="posterior draws for the predictive check")
+    pb.add_argument("--i-min", type=float, default=1e-14, help="smallest measurable current (A) for the design")
+    pb.add_argument("--i-max", type=float, default=1e-1, help="largest measurable current (A) for the design")
+    pb.add_argument("--no-checks", action="store_true"); pb.add_argument("--no-design", action="store_true")
+    pb.add_argument("--no-figures", action="store_true")
+    pb.add_argument("-j", "--workers", type=int, default=None)
+    _device_args(pb)
+    pb.set_defaults(func=cmd_bayes)
+    pt = sub.add_parser("trap-phonons", help="Huang–Rhys S and phonon energy ħω of a trap from its two relaxed "
+                                             "structures with an ML force field (priors for mp_tat)")
+    pt.add_argument("empty", help="structure with the trap empty (any format ASE reads: xyz, cif, POSCAR, …)")
+    pt.add_argument("filled", help="the same atoms, relaxed with the trap filled")
+    pt.add_argument("--calc", default="mace-mp", help="mace-mp | mace-off | chgnet | sevennet | orb | emt")
+    pt.add_argument("--device", default="cpu", help="cpu or cuda")
+    pt.add_argument("--relax", action="store_true", help="relax both structures with the potential first")
+    pt.add_argument("--fmax", type=float, default=0.02, help="force tolerance for --relax (eV/Å)")
+    pt.add_argument("--rel", type=float, default=0.5, help="prior half-width as a fraction of each value")
+    pt.set_defaults(func=cmd_trap_phonons)
     pm = sub.add_parser("mechanisms", help="list the mechanisms and their parameters")
     pm.set_defaults(func=cmd_mechanisms)
     pg = sub.add_parser("gui", help="launch the graphical interface (needs streamlit)")
