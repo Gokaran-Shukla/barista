@@ -98,3 +98,22 @@ def test_two_channel_reduces_to_single_channel(pf):
     theta = np.concatenate([[0.45, 5.0], th_b, [-30.0]])      # channel b switched off
     assert tc.log_likelihood(theta, data) == pytest.approx(single.log_likelihood(np.array([0.45, 5.0]), data), abs=1e-6)
     assert np.all(tc.channel_fraction(theta, data) < 1e-10)
+
+
+def test_group_offsets_match_numerical_integral(pf):
+    """Two groups with independent prefactors: analytic marginal vs 3-D numerical integral."""
+    data, dev, _ = pf
+    sub = data.subset(np.arange(data.n) % 40 == 0)            # 12 points
+    sub.group = (np.arange(sub.n) % 2).astype(int)
+    m = BayesModel("poole_frenkel", dev, sigma_range=(0.01, 0.5))
+    m.prefactor = type(m.prefactor)(**{**m.prefactor.__dict__, "lo": -6.0, "hi": 2.0})
+    th = np.array([0.45, 5.0])
+    r = m.residuals(th, sub); g = sub.group; W = 8 * LN10
+
+    def f(c1, c0, s):
+        c = np.where(g == 0, c0, c1)
+        return (np.exp(np.sum(-0.5 * ((r - c) / s) ** 2) - r.size * np.log(s * np.sqrt(2 * np.pi)))
+                / W**2 / (s * np.log(50.0)))
+
+    val, _ = integrate.tplquad(f, 0.01, 0.5, -6 * LN10, 2 * LN10, -6 * LN10, 2 * LN10, epsabs=0, epsrel=1e-7)
+    assert m.log_likelihood(th, sub) == pytest.approx(np.log(val), abs=1e-4)
